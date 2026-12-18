@@ -379,10 +379,10 @@ function bmFromBudget(budget) {
   } else if (budget <= 300) {
     var fee = 15;
     return { T: budget - fee, fee: fee, label: '151 Dhs-300 Dhs — frais fixe 15 Dhs' };
-  }else if (budget <=500) {
+  } else if (budget <= 500) {
     var fee = 25;
-    return { T: budget - fee, fee: fee, label: '251 Dhs-500 Dhs — frais fixe 25 Dhs' };
-  }else if (budget <= 2000) {
+    return { T: budget - fee, fee: fee, label: '301 Dhs-500 Dhs — frais fixe 25 Dhs' };
+  } else if (budget <= 2000) {
     var fee = budget * 0.045;
     return { T: budget - fee, fee: fee, label: '501–2 000 Dhs — 4,5%' };
   } else {
@@ -392,16 +392,33 @@ function bmFromBudget(budget) {
 }
 
 function bmFromReceived(T) {
-  // Tranche 1 : budget = T + 25 ≤ 500
-  var budget = T + 25;
-  if (budget <= 500)
-    return { budget: budget, fee: 25, label: '≤ 500 Dhs — frais fixe 25 Dhs' };
-  // Tranche 2 : T = budget * 0.955 → budget = T / 0.955, valide si ≤ 2000
-  budget = T / 0.955;
-  if (budget <= 2000)
+  var candidate = T + 10;
+  if (candidate <= 150) {
+    return { budget: candidate, fee: 10, label: '≤ 150 Dhs — frais fixe 10 Dhs' };
+  }
+  candidate = T + 15;
+  if (candidate > 150 && candidate <= 300) {
+    return { budget: candidate, fee: 15, label: '151 Dhs-300 Dhs — frais fixe 15 Dhs' };
+  }
+  candidate = T + 25;
+  if (candidate > 300 && candidate <= 500) {
+    return { budget: candidate, fee: 25, label: '301 Dhs-500 Dhs — frais fixe 25 Dhs' };
+  }
+  if (T <= 475) {
+    return { budget: 500, fee: 25, label: '301 Dhs-500 Dhs — frais fixe 25 Dhs' };
+  }
+  if (T < 478.455) {
+    return { budget: 500, fee: 25, label: '301 Dhs-500 Dhs — frais fixe 25 Dhs' };
+  }
+
+  var budget = T / 0.955;
+  if (budget > 500 && budget <= 2000) {
     return { budget: budget, fee: budget * 0.045, label: '501–2 000 Dhs — 4,5%' };
-  // Tranche 3
+  }
   budget = T / 0.96;
+  if (budget <= 2000) {
+    budget = 2000;
+  }
   return { budget: budget, fee: budget * 0.04, label: '2 001+ Dhs — 4%' };
 }
 
@@ -413,28 +430,63 @@ function feeMB(fcfa) {
   if (fcfa <= 50000)  return { fee: 35, label: '20 001–50 000 FCFA — 35 Dhs' };
   if (fcfa <= 75000)  return { fee: 50, label: '50 001–75 000 FCFA — 50 Dhs' };
   if (fcfa <= 100000) return { fee: 70, label: '75 001–100 000 FCFA — 70 Dhs' };
-  return { fee: (fcfa / RATE) * 0.04, label: '100 001+ FCFA — 4%' };
+  return { fee: null, label: '100 001+ FCFA — 4%' };
 }
 
 function mbFromBudget(budget) {
-  var slabs = [
-    {min:0,     max:10000,   fee:10},
-    {min:10001, max:15000,   fee:15},
-    {min:15001, max:20000,   fee:25},
-    {min:20001, max:50000,   fee:35},
-    {min:50001, max:75000,   fee:50},
-    {min:75001, max:100000,  fee:70},
-    {min:100001,max:Infinity,fee:null}
-  ];
-  for (var i = 0; i < slabs.length; i++) {
-    var s = slabs[i];
-    var T = s.fee !== null ? (budget - s.fee) * RATE : (budget * RATE) / 1.04;
-    if (T >= s.min && T <= s.max && T > 0) {
-      var r = feeMB(T);
-      return { T: T, fee: r.fee, label: r.label };
+  if (!budget || budget <= 0) {
+    return { T: 0, fee: 0, label: '' };
+  }
+
+  var grossFCFA = roundFC(budget * RATE);
+  var r = feeMB(grossFCFA);
+  if (r.fee !== null) {
+    return {
+      T: roundFC(grossFCFA - r.fee * RATE),
+      fee: r.fee,
+      label: r.label
+    };
+  }
+
+  var fee = roundDH(budget * 0.04);
+  return {
+    T: roundFC(grossFCFA - fee * RATE),
+    fee: fee,
+    label: r.label
+  };
+}
+
+function mbFromReceived(fcfa) {
+  var fees = [10, 15, 25, 35, 50, 70];
+  for (var i = 0; i < fees.length; i++) {
+    var candidateFee = fees[i];
+    var candidateGross = fcfa + candidateFee * RATE;
+    var r = feeMB(candidateGross);
+    if (r.fee === candidateFee) {
+      return {
+        budget: fcfa / RATE + candidateFee,
+        fee: candidateFee,
+        label: r.label
+      };
     }
   }
-  return { T: 0, fee: 0, label: '' };
+
+  var gross = fcfa / 0.96;
+  var r = feeMB(gross);
+  if (r.fee === null) {
+    return {
+      budget: gross / RATE,
+      fee: gross / RATE * 0.04,
+      label: '100 001+ FCFA — 4%'
+    };
+  }
+
+  var budget = fcfa / RATE;
+  return {
+    budget: budget,
+    fee: 0,
+    label: ''
+  };
 }
 
 // ── Événements ──
@@ -468,8 +520,8 @@ botInput.addEventListener('input', function() {
     setField(topInput, sendFCFA);
     showResult(fDH(r.fee), fFC(sendFCFA), 'Total à envoyer', r.label);
   } else {
-    var r = feeMB(val);
-    var sendDHS = roundDH(val / RATE + r.fee);
+    var r = mbFromReceived(val);
+    var sendDHS = roundDH(r.budget);
     setField(topInput, sendDHS);
     showResult(fDH(r.fee), fDH(sendDHS), 'Total à envoyer', r.label);
   }
