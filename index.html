@@ -219,6 +219,10 @@ body {
   font-size: .66rem; color: var(--muted); min-height: 14px;
 }
 .tranche b { color: var(--gold); }
+.calc-warning {
+  margin-top: 8px; color: var(--red); font-size: .72rem;
+  line-height: 1.5; text-align: center;
+}
 
 /* FOOTER */
 .foot { text-align: center; margin-top: 18px; font-size: .67rem; color: var(--muted); opacity: .5; }
@@ -261,7 +265,7 @@ body {
         <span class="role-badge send">Envoie</span>
       </div>
       <div class="amount-row">
-        <input type="number" id="top-input" placeholder="0" min="0" inputmode="decimal"/>
+        <input type="number" id="top-input" placeholder="0" min="0" step="any" inputmode="decimal"/>
         <span class="cur-lbl" id="top-unit">FCFA</span>
       </div>
     </div>
@@ -281,7 +285,7 @@ body {
         <span class="role-badge recv">Reçoit</span>
       </div>
       <div class="amount-row">
-        <input type="number" id="bot-input" placeholder="0" min="0" inputmode="decimal"/>
+        <input type="number" id="bot-input" placeholder="0" min="0" step="any" inputmode="decimal"/>
         <span class="cur-lbl" id="bot-unit">DHS</span>
       </div>
     </div>
@@ -301,6 +305,7 @@ body {
       </div>
     </div>
     <div class="tranche" id="tranche"></div>
+    <div class="calc-warning" id="calc-warning" style="display:none"></div>
 
   </div>
 
@@ -361,7 +366,7 @@ var dir = 'bm'; // 'bm' = Bénin→Maroc | 'mb' = Maroc→Bénin
 var computing = false;
 
 function roundFC(n) { return Math.round(n); }
-function roundDH(n) { return Math.round(n * 100) / 100; }
+function roundDH(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }
 
 function fDH(n) {
   return roundDH(n).toLocaleString('fr-FR', {minimumFractionDigits:0, maximumFractionDigits:2}) + ' Dhs';
@@ -375,51 +380,63 @@ function fFC(n) {
 function bmFromBudget(budget) {
   if (budget <= 150) {
     var fee = 10;
-    return { T: budget - fee, fee: fee, label: '≤ 150 Dhs — frais fixe 10 Dhs' };
+    return { T: roundDH(budget - fee), fee: fee, label: '≤ 150 Dhs — frais fixe 10 Dhs' };
   } else if (budget <= 300) {
     var fee = 15;
-    return { T: budget - fee, fee: fee, label: '151 Dhs-300 Dhs — frais fixe 15 Dhs' };
+    return { T: roundDH(budget - fee), fee: fee, label: '151 Dhs-300 Dhs — frais fixe 15 Dhs' };
   } else if (budget <= 500) {
     var fee = 25;
-    return { T: budget - fee, fee: fee, label: '301 Dhs-500 Dhs — frais fixe 25 Dhs' };
+    return { T: roundDH(budget - fee), fee: fee, label: '301 Dhs-500 Dhs — frais fixe 25 Dhs' };
   } else if (budget <= 2000) {
-    var fee = budget * 0.045;
-    return { T: budget - fee, fee: fee, label: '501–2 000 Dhs — 4,5%' };
+    var fee = roundDH(budget * 0.045);
+    return { T: roundDH(budget - fee), fee: fee, label: '501–2 000 Dhs — 4,5%' };
   } else {
-    var fee = budget * 0.04;
-    return { T: budget - fee, fee: fee, label: '2 001+ Dhs — 4%' };
+    var fee = roundDH(budget * 0.04);
+    return { T: roundDH(budget - fee), fee: fee, label: '2 001+ Dhs — 4%' };
   }
 }
 
 function bmFromReceived(T) {
-  var candidate = T + 10;
-  if (candidate <= 150) {
-    return { budget: candidate, fee: 10, label: '≤ 150 Dhs — frais fixe 10 Dhs' };
-  }
-  candidate = T + 15;
-  if (candidate > 150 && candidate <= 300) {
-    return { budget: candidate, fee: 15, label: '151 Dhs-300 Dhs — frais fixe 15 Dhs' };
-  }
-  candidate = T + 25;
-  if (candidate > 300 && candidate <= 500) {
-    return { budget: candidate, fee: 25, label: '301 Dhs-500 Dhs — frais fixe 25 Dhs' };
-  }
-  if (T <= 475) {
-    return { budget: 500, fee: 25, label: '301 Dhs-500 Dhs — frais fixe 25 Dhs' };
-  }
-  if (T < 478.455) {
-    return { budget: 500, fee: 25, label: '301 Dhs-500 Dhs — frais fixe 25 Dhs' };
+  T = roundDH(T);
+  var candidates = [];
+  var fixed = [
+    { fee: 10 },
+    { fee: 15 },
+    { fee: 25 }
+  ];
+
+  function consider(startFCFA, expectedFee, label) {
+    for (var sent = Math.max(1, startFCFA - 2); sent <= startFCFA + 3; sent++) {
+      var result = bmFromBudget(sent / RATE);
+      var feeMatches = expectedFee === null ? result.label === label : result.fee === expectedFee;
+      if (feeMatches && result.T >= T && result.T > 0) {
+        candidates.push({
+          sentFCFA: sent,
+          budget: sent / RATE,
+          fee: result.fee,
+          received: result.T,
+          label: result.label
+        });
+        break;
+      }
+    }
   }
 
-  var budget = T / 0.955;
-  if (budget > 500 && budget <= 2000) {
-    return { budget: budget, fee: budget * 0.045, label: '501–2 000 Dhs — 4,5%' };
+  fixed.forEach(function(slab) {
+    var startFCFA = Math.ceil((T + slab.fee) * RATE - 1e-9);
+    consider(startFCFA, slab.fee, '');
+  });
+
+  var percentBudget = T / 0.955;
+  consider(Math.max(30001, Math.ceil(percentBudget * RATE - 1e-9)), null, '501–2 000 Dhs — 4,5%');
+  percentBudget = T / 0.96;
+  consider(Math.max(120001, Math.ceil(percentBudget * RATE - 1e-9)), null, '2 001+ Dhs — 4%');
+
+  if (!candidates.length) {
+    return { sentFCFA: 0, budget: 0, fee: 0, received: 0, label: '' };
   }
-  budget = T / 0.96;
-  if (budget <= 2000) {
-    budget = 2000;
-  }
-  return { budget: budget, fee: budget * 0.04, label: '2 001+ Dhs — 4%' };
+  candidates.sort(function(a, b) { return a.sentFCFA - b.sentFCFA; });
+  return candidates[0];
 }
 
 // ── Maroc→Bénin ──
@@ -457,36 +474,40 @@ function mbFromBudget(budget) {
 }
 
 function mbFromReceived(fcfa) {
-  var fees = [10, 15, 25, 35, 50, 70];
-  for (var i = 0; i < fees.length; i++) {
-    var candidateFee = fees[i];
-    var candidateGross = fcfa + candidateFee * RATE;
-    var r = feeMB(candidateGross);
-    if (r.fee === candidateFee) {
-      return {
-        budget: fcfa / RATE + candidateFee,
-        fee: candidateFee,
-        label: r.label
-      };
+  var candidates = [];
+  var fixed = [10, 15, 25, 35, 50, 70];
+
+  function consider(startCents, expectedFee, expectedLabel) {
+    for (var cents = Math.max(1, startCents - 4); cents <= startCents + 5; cents++) {
+      var budget = cents / 100;
+      var result = mbFromBudget(budget);
+      var feeMatches = expectedLabel ? result.label === expectedLabel : result.fee === expectedFee;
+      if (feeMatches && result.T >= fcfa && result.T > 0) {
+        candidates.push({
+          cents: cents,
+          budget: budget,
+          fee: result.fee,
+          received: result.T,
+          label: result.label
+        });
+        break;
+      }
     }
   }
 
-  var gross = fcfa / 0.96;
-  var r = feeMB(gross);
-  if (r.fee === null) {
-    return {
-      budget: gross / RATE,
-      fee: gross / RATE * 0.04,
-      label: '100 001+ FCFA — 4%'
-    };
-  }
+  fixed.forEach(function(fee) {
+    var startCents = Math.ceil((fcfa + fee * RATE) / RATE * 100 - 1e-9);
+    consider(startCents, fee, '');
+  });
 
-  var budget = fcfa / RATE;
-  return {
-    budget: budget,
-    fee: 0,
-    label: ''
-  };
+  var percentCents = Math.ceil(fcfa / 0.96 / RATE * 100 - 1e-9);
+  consider(Math.max(166668, percentCents), null, '100 001+ FCFA — 4%');
+
+  if (!candidates.length) {
+    return { budget: 0, fee: 0, received: 0, label: '' };
+  }
+  candidates.sort(function(a, b) { return a.cents - b.cents; });
+  return candidates[0];
 }
 
 // ── Événements ──
@@ -497,33 +518,76 @@ var botBlock = document.getElementById('bot-block');
 
 topInput.addEventListener('input', function() {
   if (computing) return;
-  var val = parseFloat(this.value);
-  if (!val || val <= 0) { setField(botInput, ''); hideResult(); return; }
+  var raw = this.value;
+  var isFCFA = dir === 'bm';
+  var val = readAmount(raw, isFCFA);
+  if (val === null) { setField(botInput, ''); hideResult(); return; }
+  if (!Number.isFinite(val) || !isAmountSafe(val, isFCFA)) {
+    setField(botInput, '');
+    showWarning('Montant invalide ou trop élevé.');
+    return;
+  }
+  if (val <= 0) { setField(botInput, ''); hideResult(); return; }
+  setField(this, val);
   if (dir === 'bm') {
     var r = bmFromBudget(val / RATE);
+    if (r.T <= 0) {
+      setField(botInput, '');
+      showWarning('Le montant ne couvre pas les frais minimums. Le minimum pour un transfert positif est 601 FCFA.');
+      return;
+    }
     setField(botInput, roundDH(r.T));
-    showResult(fDH(r.fee), fFC(val), 'Total envoyé', r.label);
+    showResult(fDH(r.fee), fFC(val), 'Total envoyé', r.label, '');
   } else {
     var r = mbFromBudget(val);
+    if (r.T <= 0) {
+      setField(botInput, '');
+      showWarning('Le montant ne couvre pas les frais minimums. Le minimum pour un transfert positif est 10,01 Dhs.');
+      return;
+    }
     setField(botInput, roundFC(r.T));
-    showResult(fDH(r.fee), fDH(val), 'Total envoyé', r.label);
+    showResult(fDH(r.fee), fDH(val), 'Total envoyé', r.label, '');
   }
 });
 
 botInput.addEventListener('input', function() {
   if (computing) return;
-  var val = parseFloat(this.value);
-  if (!val || val <= 0) { setField(topInput, ''); hideResult(); return; }
+  var raw = this.value;
+  var isFCFA = dir === 'mb';
+  var val = readAmount(raw, isFCFA);
+  if (val === null) { setField(topInput, ''); hideResult(); return; }
+  if (!Number.isFinite(val) || !isAmountSafe(val, isFCFA)) {
+    setField(topInput, '');
+    showWarning('Montant invalide ou trop élevé.');
+    return;
+  }
+  if (val <= 0) { setField(topInput, ''); hideResult(); return; }
+  setField(this, val);
   if (dir === 'bm') {
     var r = bmFromReceived(val);
-    var sendFCFA = roundFC(r.budget * RATE);
-    setField(topInput, sendFCFA);
-    showResult(fDH(r.fee), fFC(sendFCFA), 'Total à envoyer', r.label);
+    if (!r.sentFCFA || !Number.isSafeInteger(r.sentFCFA)) {
+      setField(topInput, '');
+      showWarning('Ce montant est trop élevé pour être calculé de façon fiable.');
+      return;
+    }
+    setField(topInput, r.sentFCFA);
+    var bmWarning = r.received > val
+      ? 'Montant reçu effectif : ' + fDH(r.received) + ' (la cible exacte n’est pas atteignable avec cette grille).'
+      : '';
+    showResult(fDH(r.fee), fFC(r.sentFCFA), 'Total à envoyer', r.label, bmWarning);
   } else {
     var r = mbFromReceived(val);
-    var sendDHS = roundDH(r.budget);
+    if (!r.budget || !Number.isSafeInteger(Math.round(r.budget * 100))) {
+      setField(topInput, '');
+      showWarning('Ce montant est trop élevé pour être calculé de façon fiable.');
+      return;
+    }
+    var sendDHS = r.budget;
     setField(topInput, sendDHS);
-    showResult(fDH(r.fee), fDH(sendDHS), 'Total à envoyer', r.label);
+    var mbWarning = r.received > val
+      ? 'Montant reçu effectif : ' + fFC(r.received) + ' (la cible exacte n’est pas atteignable avec cette grille).'
+      : '';
+    showResult(fDH(r.fee), fDH(sendDHS), 'Total à envoyer', r.label, mbWarning);
   }
 });
 
@@ -557,19 +621,45 @@ function setField(el, val) {
   computing = false;
 }
 
-function showResult(feeStr, totalStr, totalLbl, lbl) {
+function readAmount(raw, isFCFA) {
+  if (raw.trim() === '') return null;
+  var amount = Number(raw);
+  return isFCFA ? roundFC(amount) : roundDH(amount);
+}
+
+function isAmountSafe(amount, isFCFA) {
+  if (!Number.isFinite(amount) || amount <= 0) return false;
+  return isFCFA
+    ? Number.isSafeInteger(amount) && amount <= Number.MAX_SAFE_INTEGER / 100
+    : Number.isSafeInteger(Math.round(amount * 100));
+}
+
+function showWarning(message) {
+  hideResult();
+  var warning = document.getElementById('calc-warning');
+  warning.textContent = message;
+  warning.style.display = 'block';
+}
+
+function showResult(feeStr, totalStr, totalLbl, lbl, warningText) {
   document.getElementById('fee-idle').style.display = 'none';
   document.getElementById('fee-rows').style.display = 'block';
   document.getElementById('fee-val').textContent    = '− ' + feeStr;
   document.getElementById('total-lbl').textContent  = totalLbl;
   document.getElementById('total-val').textContent  = totalStr;
   document.getElementById('tranche').innerHTML      = 'Tranche : <b>' + lbl + '</b>';
+  var warning = document.getElementById('calc-warning');
+  warning.textContent = warningText;
+  warning.style.display = warningText ? 'block' : 'none';
 }
 
 function hideResult() {
   document.getElementById('fee-idle').style.display = 'block';
   document.getElementById('fee-rows').style.display = 'none';
   document.getElementById('tranche').innerHTML      = '';
+  var warning = document.getElementById('calc-warning');
+  warning.textContent = '';
+  warning.style.display = 'none';
 }
 </script>
 </body>
